@@ -1,6 +1,7 @@
 const { neon } = require('@neondatabase/serverless');
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
+const { put, del } = require('@vercel/blob');
 
 const sql = neon(process.env.DATABASE_URL);
 const SECRET = process.env.JWT_SECRET;
@@ -28,6 +29,23 @@ async function ensureSchema() {
     id SERIAL PRIMARY KEY, title TEXT NOT NULL, body TEXT NOT NULL DEFAULT '',
     author_id INT REFERENCES users(id) ON DELETE SET NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now())`;
+  await sql`CREATE TABLE IF NOT EXISTS attendance(
+    date DATE NOT NULL, student_id INT REFERENCES users(id) ON DELETE CASCADE,
+    status TEXT NOT NULL CHECK (status IN ('hadir','izin','sakit','alpa')), note TEXT NOT NULL DEFAULT '',
+    by_id INT REFERENCES users(id) ON DELETE SET NULL, PRIMARY KEY(date, student_id))`;
+  await sql`CREATE TABLE IF NOT EXISTS events(
+    id SERIAL PRIMARY KEY, date DATE NOT NULL, time TEXT NOT NULL DEFAULT '', title TEXT NOT NULL,
+    note TEXT NOT NULL DEFAULT '', class_id INT REFERENCES classes(id) ON DELETE CASCADE,
+    by_id INT REFERENCES users(id) ON DELETE SET NULL)`;
+  await sql`CREATE TABLE IF NOT EXISTS progress(
+    student_id INT REFERENCES users(id) ON DELETE CASCADE, year_id INT REFERENCES school_years(id) ON DELETE CASCADE,
+    period TEXT NOT NULL, element TEXT NOT NULL, level TEXT NOT NULL DEFAULT '', note TEXT NOT NULL DEFAULT '',
+    by_id INT REFERENCES users(id) ON DELETE SET NULL, updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY(student_id, year_id, period, element))`;
+  await sql`CREATE TABLE IF NOT EXISTS photos(
+    id SERIAL PRIMARY KEY, url TEXT NOT NULL, caption TEXT NOT NULL DEFAULT '',
+    class_id INT REFERENCES classes(id) ON DELETE SET NULL, by_id INT REFERENCES users(id) ON DELETE SET NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now())`;
   await sql`CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL)`;
   const [has] = await sql`SELECT 1 FROM settings WHERE key='admin_pin'`;
   if (!has) {
@@ -52,6 +70,27 @@ async function adminUser() {
       ON CONFLICT (username) DO UPDATE SET role='admin', active=true RETURNING id,username,name,role`;
   }
   return u;
+}
+
+const ELEMENTS = ['Nilai Agama dan Budi Pekerti', 'Jati Diri', 'Dasar Literasi, Matematika, Sains, Teknologi, Rekayasa, dan Seni'];
+const LEVELS = ['', 'BB', 'MB', 'BSH', 'BSB'];
+const PERIODS = ['Semester 1', 'Semester 2'];
+const STATUSES = ['hadir', 'izin', 'sakit', 'alpa'];
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const today = () => new Date(Date.now() + 7 * 3600e3).toISOString().slice(0, 10); // WIB
+async function activeYear() { const [y] = await sql`SELECT * FROM school_years WHERE active LIMIT 1`; return y || null; }
+// Kelompok tahun aktif yang boleh diurus user (admin: semua, guru: miliknya)
+async function myClassIds(u) {
+  const y = await activeYear(); if (!y) return [];
+  const rows = u.role === 'admin' ? await sql`SELECT id FROM classes WHERE year_id=${y.id}`
+    : u.role === 'guru' ? await sql`SELECT id FROM classes WHERE year_id=${y.id} AND teacher_id=${u.id}`
+    : await sql`SELECT c.id FROM classes c JOIN class_members m ON m.class_id=c.id WHERE c.year_id=${y.id} AND m.user_id=${u.id}`;
+  return rows.map(r => r.id);
+}
+async function canTeachStudent(u, sid) {
+  const ids = await myClassIds(u); if (!ids.length) return false;
+  const [r] = await sql`SELECT 1 FROM class_members WHERE user_id=${sid} AND class_id = ANY(${ids})`;
+  return !!r;
 }
 const PIN_RE = /^\d{4,8}$/;
 
@@ -153,6 +192,20 @@ const routes = {
         JOIN classes c ON c.id=m.class_id LEFT JOIN users t ON t.id=c.teacher_id
         WHERE m.user_id=${u.id} AND c.year_id=${year ? year.id : 0}`;
     }
+    const cls = await myClassIds(u);
+    out.upcoming = await sql`SELECT id,date::text,time,title FROM events WHERE date >= ${today()}::date
+      AND (class_id IS NULL OR class_id = ANY(${cls}) OR ${u.role === 'admin'}) ORDER BY date,time LIMIT 4`;
+    if (u.role === 'guru' && cls.length) {
+      out.attendanceToday = await sql`SELECT c.id,c.name,
+        (SELECT count(*)::int FROM class_members m WHERE m.class_id=c.id) AS total,
+        (SELECT count(*)::int FROM class_members m JOIN attendance a ON a.student_id=m.user_id AND a.date=${today()}::date WHERE m.class_id=c.id) AS filled
+        FROM classes c WHERE c.id = ANY(${cls}) ORDER BY c.name`;
+    }
+    if (u.role === 'siswa') {
+      const [a] = await sql`SELECT status FROM attendance WHERE student_id=${u.id} AND date=${today()}::date`;
+      out.todayStatus = a ? a.status : null;
+      out.photos = await sql`SELECT id,url,caption FROM photos WHERE class_id IS NULL OR class_id = ANY(${cls}) ORDER BY created_at DESC LIMIT 3`;
+    }
     return out;
   },
 
@@ -179,13 +232,14 @@ const routes = {
   },
 
   'GET /classes': async u => {
-    only(u, 'admin');
+    only(u, 'admin', 'guru');
     const [year] = await sql`SELECT id FROM school_years WHERE active LIMIT 1`;
     if (!year) return [];
+    const ids = await myClassIds(u);
     const rows = await sql`SELECT c.id,c.name,c.teacher_id,t.name AS teacher,
       COALESCE((SELECT json_agg(json_build_object('id',s.id,'name',s.name) ORDER BY s.name)
         FROM class_members m JOIN users s ON s.id=m.user_id WHERE m.class_id=c.id),'[]') AS members
-      FROM classes c LEFT JOIN users t ON t.id=c.teacher_id WHERE c.year_id=${year.id} ORDER BY c.name`;
+      FROM classes c LEFT JOIN users t ON t.id=c.teacher_id WHERE c.id = ANY(${ids}) ORDER BY c.name`;
     return rows;
   },
   'POST /classes': async (u, b) => {
@@ -219,6 +273,120 @@ const routes = {
     if (u.role === 'admin') await sql`DELETE FROM announcements WHERE id=${p.id}`;
     else await sql`DELETE FROM announcements WHERE id=${p.id} AND author_id=${u.id}`;
     return { ok: true };
+  },
+// ---------- Presensi ----------
+  'GET /attendance': async (u, _b, _p, q) => {
+    only(u, 'admin', 'guru');
+    const cid = Number(q.class_id), date = DATE_RE.test(q.date || '') ? q.date : today();
+    need((await myClassIds(u)).includes(cid), 'Kelompok tidak ditemukan');
+    const rows = await sql`SELECT s.id,s.name,a.status,a.note FROM class_members m JOIN users s ON s.id=m.user_id
+      LEFT JOIN attendance a ON a.student_id=s.id AND a.date=${date}::date WHERE m.class_id=${cid} ORDER BY s.name`;
+    return { date, students: rows };
+  },
+  'POST /attendance': async (u, b) => {
+    only(u, 'admin', 'guru');
+    const cid = Number(b.class_id), date = String(b.date || '');
+    need(DATE_RE.test(date) && Array.isArray(b.items), 'Data presensi tidak valid');
+    need((await myClassIds(u)).includes(cid), 'Kelompok tidak ditemukan');
+    const members = new Set((await sql`SELECT user_id FROM class_members WHERE class_id=${cid}`).map(r => r.user_id));
+    for (const it of b.items) {
+      const sid = Number(it.student_id);
+      if (!members.has(sid)) continue;
+      if (!STATUSES.includes(it.status)) { await sql`DELETE FROM attendance WHERE date=${date}::date AND student_id=${sid}`; continue; }
+      await sql`INSERT INTO attendance(date,student_id,status,note,by_id) VALUES(${date},${sid},${it.status},${str(it.note)},${u.id})
+        ON CONFLICT (date,student_id) DO UPDATE SET status=EXCLUDED.status, note=EXCLUDED.note, by_id=EXCLUDED.by_id`;
+    }
+    return { ok: true };
+  },
+  'GET /my/attendance': async u => {
+    only(u, 'siswa');
+    const rows = await sql`SELECT date::text,status,note FROM attendance WHERE student_id=${u.id} ORDER BY date DESC LIMIT 60`;
+    const [sum] = await sql`SELECT
+      count(*) FILTER (WHERE status='hadir')::int AS hadir, count(*) FILTER (WHERE status='izin')::int AS izin,
+      count(*) FILTER (WHERE status='sakit')::int AS sakit, count(*) FILTER (WHERE status='alpa')::int AS alpa
+      FROM attendance WHERE student_id=${u.id} AND date >= date_trunc('month', ${today()}::date)`;
+    return { rows, month: sum };
+  },
+
+  // ---------- Kalender ----------
+  'GET /events': async (u, _b, _p, q) => {
+    const m = /^\d{4}-\d{2}$/.test(q.month || '') ? q.month : today().slice(0, 7);
+    const cls = await myClassIds(u);
+    return sql`SELECT e.id,e.date::text,e.time,e.title,e.note,e.class_id,c.name AS class_name,e.by_id FROM events e
+      LEFT JOIN classes c ON c.id=e.class_id
+      WHERE to_char(e.date,'YYYY-MM')=${m} AND (e.class_id IS NULL OR e.class_id = ANY(${cls}) OR ${u.role === 'admin'})
+      ORDER BY e.date,e.time`;
+  },
+  'POST /events': async (u, b) => {
+    only(u, 'admin', 'guru');
+    const title = str(b.title), date = String(b.date || ''), cid = b.class_id ? Number(b.class_id) : null;
+    need(title && DATE_RE.test(date), 'Judul dan tanggal wajib diisi');
+    if (cid) need((await myClassIds(u)).includes(cid), 'Kelompok tidak ditemukan');
+    else need(u.role === 'admin', 'Guru hanya bisa membuat agenda untuk kelompoknya');
+    const [e] = await sql`INSERT INTO events(date,time,title,note,class_id,by_id) VALUES(${date},${str(b.time)},${title},${str(b.note)},${cid},${u.id}) RETURNING id`;
+    return e;
+  },
+  'DELETE /events/:id': async (u, _b, p) => {
+    only(u, 'admin', 'guru');
+    if (u.role === 'admin') await sql`DELETE FROM events WHERE id=${p.id}`;
+    else await sql`DELETE FROM events WHERE id=${p.id} AND by_id=${u.id}`;
+    return { ok: true };
+  },
+
+  // ---------- Perkembangan anak ----------
+  'GET /progress': async (u, _b, _p, q) => {
+    const sid = u.role === 'siswa' ? u.id : Number(q.student_id);
+    if (u.role !== 'siswa') need(await canTeachStudent(u, sid), 'Anak tidak ditemukan di kelompok Anda');
+    const y = await activeYear(); need(y, 'Tahun ajaran belum ditetapkan');
+    const period = PERIODS.includes(q.period) ? q.period : PERIODS[0];
+    const rows = await sql`SELECT element,level,note,updated_at FROM progress WHERE student_id=${sid} AND year_id=${y.id} AND period=${period}`;
+    const [st] = await sql`SELECT name FROM users WHERE id=${sid}`;
+    const [cl] = await sql`SELECT c.name, t.name AS teacher FROM class_members m JOIN classes c ON c.id=m.class_id
+      LEFT JOIN users t ON t.id=c.teacher_id WHERE m.user_id=${sid} AND c.year_id=${y.id}`;
+    return { student: st ? st.name : '', class: cl || null, year: y.label, period, periods: PERIODS, levels: LEVELS.slice(1), elements: ELEMENTS,
+      items: ELEMENTS.map(e => rows.find(r => r.element === e) || { element: e, level: '', note: '' }) };
+  },
+  'PUT /progress': async (u, b) => {
+    only(u, 'admin', 'guru');
+    const sid = Number(b.student_id);
+    need(await canTeachStudent(u, sid), 'Anak tidak ditemukan di kelompok Anda');
+    need(PERIODS.includes(b.period) && Array.isArray(b.items), 'Data tidak valid');
+    const y = await activeYear();
+    for (const it of b.items) {
+      if (!ELEMENTS.includes(it.element)) continue;
+      const level = LEVELS.includes(it.level) ? it.level : '';
+      await sql`INSERT INTO progress(student_id,year_id,period,element,level,note,by_id) VALUES(${sid},${y.id},${b.period},${it.element},${level},${str(it.note)},${u.id})
+        ON CONFLICT (student_id,year_id,period,element) DO UPDATE SET level=EXCLUDED.level, note=EXCLUDED.note, by_id=EXCLUDED.by_id, updated_at=now()`;
+    }
+    return { ok: true };
+  },
+
+  // ---------- Galeri ----------
+  'GET /photos': async u => {
+    const cls = await myClassIds(u);
+    return sql`SELECT p.id,p.url,p.caption,p.created_at,p.by_id,c.name AS class_name FROM photos p LEFT JOIN classes c ON c.id=p.class_id
+      WHERE p.class_id IS NULL OR p.class_id = ANY(${cls}) OR ${u.role === 'admin'} ORDER BY p.created_at DESC LIMIT 120`;
+  },
+  'POST /photos': async (u, b) => {
+    only(u, 'admin', 'guru');
+    need(process.env.BLOB_READ_WRITE_TOKEN, 'Penyimpanan foto belum diatur');
+    const m = /^data:image\/(jpeg|png|webp);base64,(.+)$/.exec(String(b.data || ''));
+    need(m, 'Format foto tidak didukung');
+    const buf = Buffer.from(m[2], 'base64');
+    need(buf.length <= 3 * 1024 * 1024, 'Foto terlalu besar (maks. 3 MB)');
+    const cid = b.class_id ? Number(b.class_id) : null;
+    if (cid) need((await myClassIds(u)).includes(cid), 'Kelompok tidak ditemukan');
+    const blob = await put(`galeri/${Date.now()}.${m[1] === 'jpeg' ? 'jpg' : m[1]}`, buf, { access: 'public', contentType: 'image/' + m[1], addRandomSuffix: true });
+    const [p] = await sql`INSERT INTO photos(url,caption,class_id,by_id) VALUES(${blob.url},${str(b.caption)},${cid},${u.id}) RETURNING id`;
+    return p;
+  },
+  'DELETE /photos/:id': async (u, _b, p) => {
+    only(u, 'admin', 'guru');
+    const [ph] = u.role === 'admin' ? await sql`SELECT url FROM photos WHERE id=${p.id}` : await sql`SELECT url FROM photos WHERE id=${p.id} AND by_id=${u.id}`;
+    need(ph, 'Foto tidak ditemukan');
+    await sql`DELETE FROM photos WHERE id=${p.id}`;
+    try { await del(ph.url); } catch (e) { console.error(e); }
+    return { ok: true };
   }
 };
 
@@ -246,7 +414,8 @@ module.exports = async (req, res) => {
     const user = PUBLIC.has(m.key) ? null : auth(req);
     let body = req.body;
     if (typeof body === 'string') { try { body = JSON.parse(body); } catch { body = {}; } }
-    const data = await routes[m.key](user, body || {}, m.params);
+    const query = Object.fromEntries(new URL(req.url, 'http://x').searchParams);
+    const data = await routes[m.key](user, body || {}, m.params, query);
     res.status(200).json(data);
   } catch (e) {
     const status = e.status || 500;

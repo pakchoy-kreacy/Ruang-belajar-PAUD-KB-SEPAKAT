@@ -136,3 +136,67 @@ body.tv main{max-width:none;font-size:1.35rem}
 }
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
 main:focus{outline:none}
+
+/* ---------- Fitur: presensi, rapor, kalender, galeri ---------- */
+.two{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,380px),1fr));gap:0 18px;align-items:start}
+.agenda{list-style:none;margin:0;padding:0;display:grid;gap:12px}
+.agenda li{display:flex;gap:14px;align-items:center}
+.date{flex:none;width:56px;padding:4px 0;border-radius:12px;background:var(--sun-soft);text-align:center;font-size:.78rem;font-weight:800;color:#7A5200;line-height:1.15}
+.date b{display:block;font-family:var(--head);font-size:1.35rem;color:var(--ink)}
+.monthnav{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:14px}
+.monthnav h2{margin:0;text-transform:capitalize}
+
+.st{display:inline-block;margin-top:6px;padding:.15em .7em;border-radius:8px;font-weight:800;font-size:.85rem}
+.st.hadir{background:var(--leaf-soft);color:var(--leaf-dark)}.st.izin{background:#E7ECF7;color:#34446B}
+.st.sakit{background:var(--sun-soft);color:#7A5200}.st.alpa{background:var(--danger-soft);color:var(--danger)}
+
+.att{list-style:none;margin:0;padding:0}
+.att li{display:grid;grid-template-columns:minmax(120px,1fr) auto minmax(160px,1fr);gap:10px 14px;align-items:center;padding:12px 0;border-bottom:2px solid var(--line)}
+.seg{display:flex;gap:6px;flex-wrap:wrap}
+.seg label{margin:0;font-size:.9rem;cursor:pointer}
+.seg input{position:absolute;opacity:0;pointer-events:none}
+.seg span{display:inline-flex;align-items:center;min-height:42px;padding:0 .9em;border:2px solid var(--line);border-radius:12px;background:#fff;font-weight:800}
+.seg input:focus-visible+span{outline:3px solid var(--sun);outline-offset:2px}
+.seg .hadir input:checked+span,.seg.lv input:checked+span{background:var(--leaf);border-color:var(--leaf);color:#fff}
+.seg .izin input:checked+span{background:#34446B;border-color:#34446B;color:#fff}
+.seg .sakit input:checked+span{background:var(--sun);border-color:var(--sun);color:var(--ink)}
+.seg .alpa input:checked+span{background:var(--danger);border-color:var(--danger);color:#fff}
+.seg.lv span{min-width:58px;justify-content:center}
+.savebar{position:sticky;bottom:0;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;padding:14px 0 4px;background:var(--card)}
+#progf .savebar{background:var(--paper);justify-content:flex-end}
+.legend{display:flex;flex-wrap:wrap;gap:6px 18px;font-size:.88rem;color:var(--muted);margin:0 0 16px}
+.legend b{color:var(--ink)}
+
+.report .rhead{display:flex;flex-wrap:wrap;gap:16px 28px;align-items:center;justify-content:space-between;padding-bottom:16px;border-bottom:2px solid var(--line);margin-bottom:16px}
+.ident{display:grid;grid-template-columns:max-content 1fr;gap:4px 18px;margin:0 0 18px}
+.ident dt{color:var(--muted);font-weight:700}.ident dd{margin:0;font-weight:800}
+.relem{padding:14px 0;border-top:2px solid var(--line)}
+.relem p{margin:.5em 0 0;white-space:pre-line}
+
+.strip{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.strip img{width:100%;aspect-ratio:1;object-fit:cover;border-radius:14px}
+.gallery{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,220px),1fr));gap:16px}
+.gallery figure{margin:0}
+.gallery .ph{display:block;padding:0;border:0;border-radius:18px;overflow:hidden;width:100%;background:var(--line)}
+.gallery img{display:block;width:100%;aspect-ratio:4/3;object-fit:cover;transition:transform .2s}
+.gallery .ph:hover img{transform:scale(1.03)}
+.gallery figcaption{padding:8px 2px 0;font-weight:700;display:flex;flex-direction:column}
+dialog.wide{width:min(860px,96vw)}
+dialog.photo img{display:block;width:100%;max-height:70vh;object-fit:contain;border-radius:14px;background:#000}
+
+@media (max-width:860px){
+  .att li{grid-template-columns:1fr}
+  .strip{grid-template-columns:repeat(3,1fr)}
+}
+@media print{
+  body{background:#fff}
+  aside,header,.no-print,.toolbar,.toast{display:none!important}
+  .shell{margin:0}main{padding:0;max-width:none}
+  body.printing .shell{display:none}
+  dialog{position:static;box-shadow:none;width:100%;padding:0}
+  .card{border:0;padding:0}
+}
+.seg input{width:1px;height:1px;min-height:0}
+.toolbar .row{flex-wrap:nowrap}
+.toolbar select,.toolbar input[type=date]{width:auto;max-width:240px}
+@media (max-width:860px){.toolbar .row{flex-wrap:wrap;width:100%}.toolbar select,.toolbar input[type=date]{flex:1;max-width:none}}
