@@ -29,6 +29,8 @@ const ic = n => `<svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="
 const SUN = `<svg class="sun" viewBox="0 0 100 100" aria-hidden="true"><circle cx="50" cy="50" r="22" fill="#FFC23D"/>
   <g stroke="#FFC23D" stroke-width="6" stroke-linecap="round">${[0, 45, 90, 135, 180, 225, 270, 315].map(a =>
   `<line x1="50" y1="12" x2="50" y2="20" transform="rotate(${a} 50 50)"/>`).join('')}</g></svg>`;
+const tiles = items => `<nav class="tiles" aria-label="Pintasan">${items.map(([p, i, l, sub, c]) =>
+  `<button class="tile ${c}" data-act="go:${p}"><span class="ti">${ic(i)}</span><b>${l}</b><span>${sub}</span></button>`).join('')}</nav>`;
 const BRAND = `<div class="brand"><img src="/icon.svg" alt=""><div><b>KB SEPAKAT</b><span>Belajar dan tumbuh bersama</span></div></div>`;
 
 async function api(path, method = 'GET', body) {
@@ -50,7 +52,7 @@ function toast(msg) {
   document.body.appendChild(el); setTimeout(() => el.remove(), 2600);
 }
 function setSession(d) { localStorage.setItem('token', d.token); localStorage.setItem('user', JSON.stringify(d.user)); state.user = d.user; state.page = 'dashboard'; }
-function logout() { localStorage.removeItem('token'); localStorage.removeItem('user'); state.user = null; document.body.className = ''; boot(); }
+function logout() { localStorage.removeItem('token'); localStorage.removeItem('user'); localStorage.removeItem('mustPin'); state.user = null; document.body.className = ''; boot(); }
 
 const NAV = {
   admin: [['dashboard', 'home', 'Beranda'], ['attendance', 'check', 'Presensi'], ['progress', 'star', 'Perkembangan'], ['calendar', 'cal', 'Kalender'], ['gallery', 'photo', 'Galeri'], ['ann', 'mega', 'Pengumuman'],
@@ -58,71 +60,101 @@ const NAV = {
   guru: [['dashboard', 'home', 'Beranda'], ['attendance', 'check', 'Presensi'], ['progress', 'star', 'Perkembangan'], ['calendar', 'cal', 'Kalender'], ['gallery', 'photo', 'Galeri'], ['ann', 'mega', 'Pengumuman'], ['account', 'me', 'Akun saya']],
   siswa: [['dashboard', 'home', 'Beranda'], ['myatt', 'check', 'Kehadiran'], ['report', 'star', 'Rapor'], ['calendar', 'cal', 'Kalender'], ['gallery', 'photo', 'Galeri'], ['account', 'me', 'Akun saya']]
 };
-const ROLE = { admin: 'Admin', guru: 'Guru', siswa: 'Siswa / Orang tua' };
+const ROLE = { admin: 'Admin', guru: 'Guru', siswa: 'Orang tua' };
 
 function boot() {
-  if (!state.user) return loginView('siswa');
+  if (!state.user) return loginView(localStorage.getItem('lastTab') || 'ortu');
+  if (localStorage.getItem('mustPin')) return newPinView();
   shell(); go(state.page);
 }
 
-/* ---------------- Login ---------------- */
-function loginView(tab, adminPin = false) {
-  const pinMode = tab === 'guru' && adminPin;
-  $('#app').innerHTML = `<div class="login"><div class="login-box">${BRAND}
-    <div class="tabs" role="tablist">
-      <button role="tab" aria-selected="${tab === 'siswa'}" data-tab="siswa">Siswa / Orang tua</button>
-      <button role="tab" aria-selected="${tab === 'guru'}" data-tab="guru">Guru / Admin</button>
-    </div>
-    <div class="card">
-    ${pinMode ? `
-      <h2>Masuk Admin</h2><p class="muted small">Masukkan PIN admin.</p>
-      <div class="pin" aria-live="polite" id="dots"></div>
-      <p class="err" id="err" role="alert"></p>
-      <div class="pad">${[1, 2, 3, 4, 5, 6, 7, 8, 9].map(n => `<button data-k="${n}">${n}</button>`).join('')}
-        <button data-k="del" aria-label="Hapus">${ic('back')}</button><button data-k="0">0</button><button data-k="ok" class="primary" aria-label="Masuk">OK</button></div>
-      <button class="switch" data-mode="pw">Masuk sebagai guru dengan sandi</button>`
-    : `
-      <h2>${tab === 'siswa' ? 'Halo! Ayo masuk' : 'Masuk Guru'}</h2>
-      <p class="muted small">${tab === 'siswa' ? 'Pakai username dan sandi dari sekolah.' : 'Pakai akun guru dari admin.'}</p>
-      <form id="f">
-        <label for="u">Username</label><input id="u" name="username" autocomplete="username" autocapitalize="none" required>
-        <label for="p">Sandi</label><input id="p" name="password" type="password" autocomplete="current-password" required>
-        <p class="err" id="err" role="alert"></p>
-        <button class="primary" style="width:100%">Masuk</button>
-      </form>
-      ${tab === 'guru' ? '<button class="switch" data-mode="pin">Saya admin, masuk pakai PIN</button>' : '<p class="muted small" style="margin:14px 0 0">Lupa sandi? Hubungi guru kelas.</p>'}`}
-    </div></div></div>`;
-  document.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => loginView(b.dataset.tab));
-  document.querySelectorAll('[data-mode]').forEach(b => b.onclick = () => loginView('guru', b.dataset.mode === 'pin'));
-  if (!pinMode) {
-    $('#u').focus();
-    $('#f').onsubmit = async e => {
-      e.preventDefault(); const btn = e.target.querySelector('button'); btn.disabled = true;
-      try { setSession(await api('/login', 'POST', { ...Object.fromEntries(new FormData(e.target)), as: tab })); boot(); }
-      catch (er) { $('#err').textContent = er.message; btn.disabled = false; }
-    };
-    return;
-  }
+const greet = () => { const h = new Date().getHours(); return h < 11 ? 'Selamat pagi' : h < 15 ? 'Selamat siang' : h < 18 ? 'Selamat sore' : 'Selamat malam'; };
+const loginFrame = inner => `<div class="login"><div class="login-top">${SUN}<img src="/icon.svg" alt="" class="logo">
+  <p class="hi">${greet()}!</p><h1>Ruang Belajar<br>KB SEPAKAT</h1><p>Belajar dan tumbuh bersama</p></div>
+  <div class="login-box">${inner}</div></div>`;
+
+// Papan PIN dipakai di login dan saat membuat PIN baru.
+function pinPad(el, onDone, { min = 4 } = {}) {
   let pin = '';
-  const draw = () => { $('#dots').innerHTML = Array.from({ length: Math.max(5, pin.length) }, (_, i) => `<span class="${i < pin.length ? 'on' : ''}"></span>`).join(''); };
-  const submit = async () => {
-    if (pin.length < 4) return void ($('#err').textContent = 'PIN minimal 4 angka');
-    try { setSession(await api('/login-pin', 'POST', { pin })); boot(); }
-    catch (er) { $('#err').textContent = er.message; pin = ''; draw(); }
+  el.innerHTML = `<div class="pin" aria-live="polite"></div><p class="err" role="alert"></p>
+    <div class="pad">${[1, 2, 3, 4, 5, 6, 7, 8, 9].map(n => `<button type="button" data-k="${n}">${n}</button>`).join('')}
+    <button type="button" data-k="del" aria-label="Hapus angka">${ic('back')}</button><button type="button" data-k="0">0</button>
+    <button type="button" data-k="ok" class="primary" aria-label="Lanjut">${ic('check')}</button></div>`;
+  const dots = el.querySelector('.pin'), err = el.querySelector('.err');
+  const draw = () => { dots.innerHTML = Array.from({ length: Math.max(5, pin.length) }, (_, i) => `<span class="${i < pin.length ? 'on' : ''}"></span>`).join(''); };
+  const api_ = {
+    error(m) { err.textContent = m; pin = ''; draw(); el.querySelector('.pin').classList.remove('shake'); void el.offsetWidth; el.querySelector('.pin').classList.add('shake'); },
+    reset() { pin = ''; err.textContent = ''; draw(); }
   };
-  const press = k => {
-    $('#err').textContent = '';
+  const press = async k => {
+    err.textContent = '';
     if (k === 'del') pin = pin.slice(0, -1);
-    else if (k === 'ok') return submit();
+    else if (k === 'ok') { if (pin.length < min) return void (err.textContent = `PIN minimal ${min} angka`); el.classList.add('busy'); await onDone(pin, api_); el.classList.remove('busy'); return; }
     else if (pin.length < 8) pin += k;
     draw();
   };
-  document.querySelectorAll('[data-k]').forEach(b => b.onclick = () => press(b.dataset.k));
+  el.querySelectorAll('[data-k]').forEach(b => b.onclick = () => press(b.dataset.k));
   document.onkeydown = e => {
-    if (!$('#dots')) return (document.onkeydown = null);
+    if (!document.body.contains(el) || e.target.tagName === 'SELECT') return;
     if (/^\d$/.test(e.key)) press(e.key); else if (e.key === 'Backspace') press('del'); else if (e.key === 'Enter') press('ok');
   };
   draw();
+  return api_;
+}
+
+async function loginView(tab) {
+  localStorage.setItem('lastTab', tab);
+  const tabs = [['ortu', 'Orang tua'], ['guru', 'Guru'], ['admin', 'Admin']];
+  $('#app').innerHTML = loginFrame(`<div class="card login-card">
+    <div class="tabs" role="tablist">${tabs.map(([k, l]) => `<button role="tab" aria-selected="${tab === k}" data-tab="${k}">${l}</button>`).join('')}</div>
+    <div id="who"></div><div id="pad"></div></div>`);
+  document.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => loginView(b.dataset.tab));
+
+  const done = d => { setSession(d); if (d.mustChangePin) localStorage.setItem('mustPin', '1'); boot(); };
+  if (tab === 'admin') {
+    $('#who').innerHTML = '<p class="lead">Masukkan PIN admin</p>';
+    pinPad($('#pad'), async (pin, pad) => { try { done(await api('/login-pin', 'POST', { pin })); } catch (e) { pad.error(e.message); } });
+    return;
+  }
+  $('#who').innerHTML = '<p class="muted">Memuat daftar nama…</p>';
+  let o;
+  try { o = await api('/login-options'); } catch (e) { $('#who').innerHTML = `<p class="err">${esc(e.message)}</p><button data-r>Coba lagi</button>`; $('[data-r]').onclick = () => loginView(tab); return; }
+  const list = tab === 'guru' ? o.guru : o.siswa;
+  if (!list.length) { $('#who').innerHTML = `<div class="empty"><p>Belum ada akun ${tab === 'guru' ? 'guru' : 'anak'}. Admin perlu menambahkannya di menu Pengguna.</p></div>`; return; }
+  const key = 'last_' + tab, last = Number(localStorage.getItem(key));
+  const groups = {};
+  if (tab === 'ortu') list.forEach(x => (groups[x.class_name || 'Belum berkelompok'] ||= []).push(x));
+  const optsHtml = tab === 'ortu'
+    ? Object.entries(groups).map(([g, xs]) => `<optgroup label="${esc(g)}">${xs.map(x => `<option value="${x.id}" ${x.id === last ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</optgroup>`).join('')
+    : list.map(x => `<option value="${x.id}" ${x.id === last ? 'selected' : ''}>${esc(x.name)}</option>`).join('');
+  $('#who').innerHTML = `<label for="sel">${tab === 'ortu' ? 'Nama anak' : 'Nama guru'}</label>
+    <select id="sel" class="big"><option value="">${tab === 'ortu' ? 'Pilih nama anak…' : 'Pilih nama Anda…'}</option>${optsHtml}</select>
+    <p class="lead">Masukkan PIN</p>`;
+  pinPad($('#pad'), async (pin, pad) => {
+    const id = $('#sel').value;
+    if (!id) return pad.error('Pilih nama dulu');
+    try { const d = await api('/login', 'POST', { id, pin, as: tab === 'guru' ? 'guru' : 'siswa' }); localStorage.setItem(key, id); done(d); }
+    catch (e) { pad.error(e.message); }
+  });
+  $('#sel').onchange = () => $('#pad .err').textContent = '';
+}
+
+function newPinView() {
+  let first = null;
+  const admin = state.user.role === 'admin';
+  $('#app').innerHTML = loginFrame(`<div class="card login-card"><h2 id="np-t">Buat PIN baru</h2>
+    <p class="muted" id="np-s">Kamu masih memakai PIN bawaan. Buat PIN sendiri (4-8 angka) supaya akun ${admin ? 'admin' : 'ini'} aman.</p>
+    <div id="pad"></div><button class="switch" id="np-out">Batal dan keluar</button></div>`);
+  $('#np-out').onclick = () => { localStorage.removeItem('mustPin'); logout(); };
+  pinPad($('#pad'), async (pin, pad) => {
+    if (pin === '12345' || pin === '67890') return pad.error('Jangan pakai PIN bawaan');
+    if (!first) { first = pin; $('#np-t').textContent = 'Ulangi PIN baru'; $('#np-s').textContent = 'Ketik sekali lagi untuk memastikan.'; return pad.reset(); }
+    if (pin !== first) { first = null; $('#np-t').textContent = 'Buat PIN baru'; return pad.error('PIN tidak sama. Ulangi dari awal.'); }
+    try {
+      await api(admin ? '/settings/pin-first' : '/me/pin', 'PUT', { pin });
+      localStorage.removeItem('mustPin'); toast('PIN baru disimpan. Ingat baik-baik ya!'); boot();
+    } catch (e) { first = null; pad.error(e.message); }
+  });
 }
 
 /* ---------------- Shell ---------------- */
@@ -198,7 +230,7 @@ const VIEWS = {
       const todo = (d.attendanceToday || []).filter(c => c.total > 0 && c.filled < c.total);
       const todoCard = todo.length ? `<section class="card todo"><h2>Perlu dikerjakan</h2><ol>${todo.map(c =>
         `<li><span>Presensi hari ini <b>${esc(c.name)}</b>: ${c.filled} dari ${c.total} anak terisi.</span><button class="sm primary" data-act="att:${c.id}">Isi presensi</button></li>`).join('')}</ol></section>` : '';
-      return hero + todoCard + '<h2>Kelompok saya</h2>' + cls + `<div class="two">${upcoming}${ann}</div>`;
+      return hero + todoCard + tiles([['attendance', 'check', 'Presensi', 'Isi kehadiran anak', 'c1'], ['progress', 'star', 'Perkembangan', 'Catat capaian anak', 'c2'], ['gallery', 'photo', 'Galeri', 'Unggah foto kegiatan', 'c3'], ['calendar', 'cal', 'Kalender', 'Atur agenda', 'c4']]) + '<h2>Kelompok saya</h2>' + cls + `<div class="two">${upcoming}${ann}</div>`;
     }
     const st = d.todayStatus ? `<span class="st ${d.todayStatus}">${STATUS[d.todayStatus]} hari ini</span>` : '';
     const cls = d.classes.length ? d.classes.map(c => `<section class="card big-class"><div class="badge">${ic('bag')}</div>
@@ -206,17 +238,20 @@ const VIEWS = {
       : '<div class="empty" style="margin-bottom:18px"><p>Kamu belum masuk kelompok. Sekolah akan segera membaginya.</p></div>';
     const photos = d.photos.length ? `<section class="card"><div class="row between"><h2>Foto kegiatan terbaru</h2><button class="sm ghost" data-act="go:gallery">Semua foto</button></div>
       <div class="strip">${d.photos.map(p => `<img src="${esc(p.url)}" alt="${esc(p.caption || 'Foto kegiatan')}" loading="lazy">`).join('')}</div></section>` : '';
-    return hero + cls + photos + upcoming + ann;
+    return hero + cls + tiles([['myatt', 'check', 'Kehadiran', 'Riwayat hadir', 'c1'], ['report', 'star', 'Rapor', 'Perkembangan anak', 'c2'], ['gallery', 'photo', 'Galeri', 'Foto kegiatan', 'c3'], ['calendar', 'cal', 'Kalender', 'Agenda sekolah', 'c4']]) + photos + `<div class="two">${upcoming}${ann}</div>`;
   },
 
   async users() {
     const list = await api('/users'); state.users = list;
-    return `<div class="toolbar"><h1>Pengguna</h1><div class="row"><input type="search" id="q" placeholder="Cari nama atau username" aria-label="Cari pengguna">
-      <button class="primary" data-act="new-user">${ic('plus')} Pengguna</button></div></div>
-      <section class="card" style="overflow-x:auto">${list.length ? `<table><thead><tr><th>Nama</th><th class="hide-sm">Username</th><th>Peran</th><th></th></tr></thead><tbody id="ulist">
-      ${list.map(x => `<tr data-s="${esc((x.name + ' ' + x.username).toLowerCase())}"><td><b>${esc(x.name)}</b></td><td class="hide-sm">${esc(x.username)}</td><td><span class="tag ${x.role}">${x.role === 'siswa' ? 'Siswa' : ROLE[x.role]}</span></td>
-        <td class="act"><button class="sm ghost" data-act="reset-pw" data-id="${x.id}" data-name="${esc(x.name)}">Atur sandi</button>
-        ${x.id === state.user.id ? '' : `<button class="sm danger" data-act="del-user" data-id="${x.id}" data-name="${esc(x.name)}">Hapus</button>`}</td></tr>`).join('')}</tbody></table>`
+    const row = x => `<tr data-s="${esc(x.name.toLowerCase())}"><td><b>${esc(x.name)}</b>${x.role === 'siswa' && x.class_name ? `<br><span class="muted small">${esc(x.class_name)}</span>` : ''}</td>
+      <td><span class="tag ${x.role}">${x.role === 'siswa' ? 'Anak / ortu' : ROLE[x.role]}</span></td>
+      <td class="hide-sm">${x.role === 'admin' ? '<span class="muted small">PIN admin di Pengaturan</span>' : x.pin_default ? '<span class="tag admin">Masih 12345</span>' : '<span class="muted small">Sudah diganti</span>'}</td>
+      <td class="act">${x.role === 'admin' ? '' : `<button class="sm ghost" data-act="reset-pin" data-id="${x.id}" data-name="${esc(x.name)}">Reset PIN</button>
+        <button class="sm danger" data-act="del-user" data-id="${x.id}" data-name="${esc(x.name)}">Hapus</button>`}</td></tr>`;
+    return `<div class="toolbar"><h1>Pengguna</h1><div class="row"><input type="search" id="q" placeholder="Cari nama" aria-label="Cari pengguna">
+      <button class="primary" data-act="new-user">${ic('plus')} Tambah</button></div></div>
+      <p class="muted">Guru dan orang tua masuk dengan memilih nama lalu PIN. PIN awal semua akun <b>12345</b>, dan wajib diganti saat pertama masuk.</p>
+      <section class="card" style="overflow-x:auto">${list.length ? `<table><thead><tr><th>Nama</th><th>Peran</th><th class="hide-sm">PIN</th><th></th></tr></thead><tbody id="ulist">${list.map(row).join('')}</tbody></table>`
       : '<div class="empty"><p>Belum ada pengguna.</p></div>'}</section>`;
   },
 
@@ -333,9 +368,9 @@ const VIEWS = {
         <label for="pin1">PIN utama baru (4-8 angka)</label><input id="pin1" name="pin" inputmode="numeric" pattern="\\d{4,8}" autocomplete="off" required>
         <label for="pin2">PIN cadangan baru (4-8 angka)</label><input id="pin2" name="backup" inputmode="numeric" pattern="\\d{4,8}" autocomplete="off" required>
         <p class="err" role="alert"></p><button class="primary">Simpan PIN</button></form></section>
-      ${pwCard()}`;
+`;
   },
-  async account() { return `<h1>Akun saya</h1>${pwCard()}`; }
+  async account() { return `<h1>Akun saya</h1>${pinCard()}`; }
 };
 
 const callName = n => { const w = n.trim().split(/\s+/); return /^(bu|ibu|pak|bapak|bunda|ayah|kak)$/i.test(w[0]) && w[1] ? w[0] + ' ' + w[1] : w[0]; };
@@ -363,11 +398,12 @@ function resizeImage(file, max = 1600) {
   });
 }
 
-const pwCard = () => `<section class="card"><h2>Ganti sandi</h2><form id="pwf" style="max-width:360px">
-  <label for="o">Sandi lama</label><input id="o" name="old" type="password" autocomplete="current-password" required>
-  <label for="n">Sandi baru (min. 4 karakter)</label><input id="n" name="password" type="password" minlength="4" autocomplete="new-password" required>
-  <p class="err" role="alert"></p><button class="primary">Simpan sandi</button></form>
-  ${state.user.role === 'admin' ? '<p class="muted small" style="margin-top:12px">Admin yang masuk lewat PIN tidak perlu sandi ini.</p>' : ''}</section>`;
+const pinCard = () => `<section class="card"><h2>Ganti PIN</h2><p class="muted">PIN dipakai setiap kali masuk. Jangan beri tahu orang lain.</p>
+  <form id="pinme" style="max-width:360px">
+  <label for="o">PIN lama</label><input id="o" name="old" type="password" inputmode="numeric" pattern="\\d{4,8}" autocomplete="current-password" required>
+  <label for="n">PIN baru (4-8 angka)</label><input id="n" name="pin" type="password" inputmode="numeric" pattern="\\d{4,8}" autocomplete="new-password" required>
+  <p class="err" role="alert"></p><button class="primary">Simpan PIN</button></form>
+  <p class="muted small" style="margin-top:12px">Lupa PIN? Minta admin menekan "Reset PIN", lalu masuk dengan 12345.</p></section>`;
 
 /* ---------------- Dialog & aksi ---------------- */
 function modal(title, fields, onSubmit, okText = 'Simpan') {
@@ -387,13 +423,12 @@ const confirmBox = (msg, fn) => modal('Yakin?', `<p>${msg}</p>`, fn, 'Ya, hapus'
 const opts = arr => arr.map(x => `<option value="${x.id}">${esc(x.name)}</option>`).join('');
 
 const ACTS = {
-  'new-user': () => modal('Tambah pengguna', `<label for="a1">Nama lengkap</label><input id="a1" name="name" required>
-    <label for="a2">Username</label><input id="a2" name="username" autocapitalize="none" placeholder="mis. budi.s" required>
-    <label for="a3">Peran</label><select id="a3" name="role"><option value="siswa">Siswa / Orang tua</option><option value="guru">Guru</option><option value="admin">Admin</option></select>
-    <label for="a4">Sandi awal (min. 4)</label><input id="a4" name="password" required minlength="4">
-    <p class="muted small">Berikan username dan sandi ini ke orang tua atau guru.</p>`, b => api('/users', 'POST', b).then(() => toast('Pengguna ditambahkan'))),
-  'reset-pw': (id, _u, name) => modal('Atur sandi ' + esc(name), '<label for="r1">Sandi baru (min. 4)</label><input id="r1" name="password" required minlength="4">',
-    b => api(`/users/${id}/password`, 'PUT', b).then(() => toast('Sandi diperbarui'))),
+  'new-user': () => modal('Tambah pengguna', `<label for="a3">Peran</label><select id="a3" name="role"><option value="siswa">Anak (dipakai orang tua)</option><option value="guru">Guru</option></select>
+    <label for="a1">Nama lengkap</label><input id="a1" name="name" placeholder="Nama sesuai akta / nama panggilan guru" required>
+    <p class="muted small">Akun langsung bisa dipakai dengan PIN <b>12345</b>. Saat pertama masuk, pemiliknya diminta membuat PIN sendiri.</p>`,
+    b => api('/users', 'POST', b).then(() => toast('Pengguna ditambahkan'))),
+  'reset-pin': (id, _u, name) => modal('Reset PIN', `<p>PIN <b>${esc(name)}</b> akan kembali ke <b>12345</b> dan wajib diganti saat masuk berikutnya.</p>`,
+    () => api(`/users/${id}/pin-reset`, 'PUT').then(() => toast('PIN direset ke 12345')), 'Reset PIN'),
   'del-user': (id, _u, name) => confirmBox(`Hapus akun <b>${esc(name)}</b>? Data kelompoknya ikut terhapus.`, () => api('/users/' + id, 'DELETE')),
   'new-year': () => modal('Tahun ajaran baru', '<label for="y1">Nama</label><input id="y1" name="label" placeholder="2026/2027" required>', b => api('/years', 'POST', b)),
   activate: id => api(`/years/${id}/activate`, 'POST').then(() => { toast('Tahun ajaran aktif diganti'); go('years'); }),
@@ -520,7 +555,7 @@ function bind() {
     } catch (er) { toast(er.message); }
     b.disabled = false;
   };
-  form('#pwf', '/me/password', 'Sandi diganti');
+  form('#pinme', '/me/pin', 'PIN diganti');
   $('#main').focus({ preventScroll: true });
 }
 

@@ -1,5 +1,5 @@
 // Cache app shell; API selalu ke jaringan.
-const CACHE = 'kbs-v3';
+const CACHE = 'kbs-v4';
 const SHELL = ['/', '/index.html', '/style.css', '/app.js', '/icon.svg', '/manifest.webmanifest'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL))); self.skipWaiting(); });
 self.addEventListener('activate', e => {
