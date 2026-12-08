@@ -2,6 +2,7 @@ const { neon } = require('@neondatabase/serverless');
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const { put, del } = require('@vercel/blob');
+const { handleUpload } = require('@vercel/blob/client');
 
 const sql = neon(process.env.DATABASE_URL);
 const SECRET = process.env.JWT_SECRET;
@@ -49,6 +50,20 @@ async function ensureSchema() {
   await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS pin_hash TEXT`;
   await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS pin_fails INT NOT NULL DEFAULT 0`;
   await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS lock_until BIGINT NOT NULL DEFAULT 0`;
+  await sql`CREATE TABLE IF NOT EXISTS materials(
+    id SERIAL PRIMARY KEY, class_id INT REFERENCES classes(id) ON DELETE CASCADE, title TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '', kind TEXT NOT NULL CHECK (kind IN ('file','video','link')),
+    url TEXT NOT NULL, file_name TEXT NOT NULL DEFAULT '', mime TEXT NOT NULL DEFAULT '',
+    by_id INT REFERENCES users(id) ON DELETE SET NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT now())`;
+  await sql`CREATE TABLE IF NOT EXISTS assignments(
+    id SERIAL PRIMARY KEY, class_id INT REFERENCES classes(id) ON DELETE CASCADE, title TEXT NOT NULL,
+    instructions TEXT NOT NULL DEFAULT '', due_date DATE, files JSONB NOT NULL DEFAULT '[]', link TEXT NOT NULL DEFAULT '',
+    by_id INT REFERENCES users(id) ON DELETE SET NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT now())`;
+  await sql`CREATE TABLE IF NOT EXISTS submissions(
+    id SERIAL PRIMARY KEY, assignment_id INT REFERENCES assignments(id) ON DELETE CASCADE,
+    student_id INT REFERENCES users(id) ON DELETE CASCADE, note TEXT NOT NULL DEFAULT '', files JSONB NOT NULL DEFAULT '[]',
+    submitted_at TIMESTAMPTZ NOT NULL DEFAULT now(), feedback TEXT NOT NULL DEFAULT '', stars INT NOT NULL DEFAULT 0,
+    reviewed_at TIMESTAMPTZ, UNIQUE(assignment_id, student_id))`;
   await sql`CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL)`;
   const [has] = await sql`SELECT 1 FROM settings WHERE key='admin_pin'`;
   if (!has) {
@@ -95,6 +110,22 @@ async function canTeachStudent(u, sid) {
   const [r] = await sql`SELECT 1 FROM class_members WHERE user_id=${sid} AND class_id = ANY(${ids})`;
   return !!r;
 }
+// File yang boleh diunggah langsung dari browser ke Vercel Blob
+const UPLOAD_TYPES = ['application/pdf', 'application/msword', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  'application/vnd.ms-powerpoint', 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  'application/vnd.ms-excel', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  'image/jpeg', 'image/png', 'image/webp', 'image/gif', 'image/heic', 'video/mp4', 'video/quicktime', 'video/webm', 'video/3gpp',
+  'audio/mpeg', 'audio/mp4', 'audio/aac', 'audio/ogg', 'audio/wav', 'audio/webm'];
+const isBlobUrl = u => { try { const x = new URL(u); return x.protocol === 'https:' && x.hostname.endsWith('.blob.vercel-storage.com'); } catch { return false; } };
+const isHttps = u => { try { return new URL(u).protocol === 'https:'; } catch { return false; } };
+function cleanFiles(arr) {
+  need(Array.isArray(arr || []), 'Data file tidak valid');
+  return (arr || []).slice(0, 10).map(f => {
+    need(f && isBlobUrl(f.url), 'File tidak valid');
+    return { url: f.url, name: str(f.name).slice(0, 200), mime: str(f.mime).slice(0, 100), size: Number(f.size) || 0 };
+  });
+}
+const delBlobs = urls => Promise.all(urls.filter(isBlobUrl).map(u => del(u).catch(e => console.error(e))));
 const PIN_RE = /^\d{4,8}$/;
 
 class HttpError extends Error { constructor(s, m) { super(m); this.status = s; } }
@@ -230,7 +261,13 @@ const routes = {
         (SELECT count(*)::int FROM class_members m JOIN attendance a ON a.student_id=m.user_id AND a.date=${today()}::date WHERE m.class_id=c.id) AS filled
         FROM classes c WHERE c.id = ANY(${cls}) ORDER BY c.name`;
     }
+    if (u.role === 'guru' && cls.length) {
+      out.toReview = await sql`SELECT a.id,a.title,count(s.id)::int AS n FROM assignments a JOIN submissions s ON s.assignment_id=a.id AND s.reviewed_at IS NULL
+        WHERE a.class_id = ANY(${cls}) GROUP BY a.id ORDER BY a.id DESC LIMIT 5`;
+    }
     if (u.role === 'siswa') {
+      out.todoTasks = await sql`SELECT a.id,a.title,a.due_date::text FROM assignments a LEFT JOIN submissions s ON s.assignment_id=a.id AND s.student_id=${u.id}
+        WHERE a.class_id = ANY(${cls}) AND s.id IS NULL AND (a.due_date IS NULL OR a.due_date >= ${today()}::date) ORDER BY a.due_date NULLS LAST LIMIT 5`;
       const [a] = await sql`SELECT status FROM attendance WHERE student_id=${u.id} AND date=${today()}::date`;
       out.todayStatus = a ? a.status : null;
       out.photos = await sql`SELECT id,url,caption FROM photos WHERE class_id IS NULL OR class_id = ANY(${cls}) ORDER BY created_at DESC LIMIT 3`;
@@ -393,6 +430,117 @@ const routes = {
     return { ok: true };
   },
 
+  // ---------- Unggah file langsung ke Blob (token sementara) ----------
+  'POST /blob-upload': async (_u, b, _p, _q, req) => {
+    return handleUpload({
+      body: b, request: req,
+      onBeforeGenerateToken: async (pathname, clientPayload) => {
+        let u; try { u = jwt.verify(String(clientPayload || ''), SECRET); } catch { throw new HttpError(401, 'Belum masuk'); }
+        const folder = pathname.split('/')[0];
+        if (folder === 'kiriman') need(u.role === 'siswa', 'Tidak diizinkan');
+        else need(['materi', 'tugas'].includes(folder) && ['admin', 'guru'].includes(u.role), 'Tidak diizinkan');
+        return { allowedContentTypes: UPLOAD_TYPES, maximumSizeInBytes: 50 * 1024 * 1024, addRandomSuffix: true };
+      }
+    });
+  },
+
+  // ---------- Materi ----------
+  'GET /materials': async u => {
+    const cls = await myClassIds(u);
+    return sql`SELECT m.*, c.name AS class_name, t.name AS author FROM materials m LEFT JOIN classes c ON c.id=m.class_id
+      LEFT JOIN users t ON t.id=m.by_id WHERE m.class_id = ANY(${cls}) ORDER BY m.created_at DESC LIMIT 200`;
+  },
+  'POST /materials': async (u, b) => {
+    only(u, 'admin', 'guru');
+    const cid = Number(b.class_id), title = str(b.title), kind = b.kind, url = str(b.url);
+    need((await myClassIds(u)).includes(cid), 'Pilih kelompok');
+    need(title, 'Judul wajib diisi');
+    need(['file', 'video', 'link'].includes(kind), 'Jenis materi tidak valid');
+    need(kind === 'file' ? isBlobUrl(url) : isHttps(url), kind === 'file' ? 'File belum terunggah' : 'Tautan harus diawali https://');
+    const [m] = await sql`INSERT INTO materials(class_id,title,description,kind,url,file_name,mime,by_id)
+      VALUES(${cid},${title},${str(b.description)},${kind},${url},${str(b.file_name)},${str(b.mime)},${u.id}) RETURNING id`;
+    return m;
+  },
+  'DELETE /materials/:id': async (u, _b, p) => {
+    only(u, 'admin', 'guru');
+    const [m] = u.role === 'admin' ? await sql`DELETE FROM materials WHERE id=${p.id} RETURNING url,kind`
+      : await sql`DELETE FROM materials WHERE id=${p.id} AND by_id=${u.id} RETURNING url,kind`;
+    need(m, 'Materi tidak ditemukan');
+    if (m.kind === 'file') await delBlobs([m.url]);
+    return { ok: true };
+  },
+
+  // ---------- Tugas ----------
+  'GET /assignments': async u => {
+    const cls = await myClassIds(u);
+    if (u.role === 'siswa') {
+      return sql`SELECT a.id,a.title,a.due_date::text,a.created_at,c.name AS class_name,s.submitted_at,s.stars,(s.reviewed_at IS NOT NULL) AS reviewed
+        FROM assignments a JOIN classes c ON c.id=a.class_id LEFT JOIN submissions s ON s.assignment_id=a.id AND s.student_id=${u.id}
+        WHERE a.class_id = ANY(${cls}) ORDER BY a.created_at DESC`;
+    }
+    return sql`SELECT a.id,a.title,a.due_date::text,a.created_at,c.name AS class_name,a.by_id,
+      (SELECT count(*)::int FROM class_members m WHERE m.class_id=a.class_id) AS total,
+      (SELECT count(*)::int FROM submissions s WHERE s.assignment_id=a.id) AS submitted,
+      (SELECT count(*)::int FROM submissions s WHERE s.assignment_id=a.id AND s.reviewed_at IS NULL) AS to_review
+      FROM assignments a JOIN classes c ON c.id=a.class_id WHERE a.class_id = ANY(${cls}) ORDER BY a.created_at DESC`;
+  },
+  'POST /assignments': async (u, b) => {
+    only(u, 'admin', 'guru');
+    const cid = Number(b.class_id), title = str(b.title), link = str(b.link);
+    need((await myClassIds(u)).includes(cid), 'Pilih kelompok');
+    need(title, 'Judul tugas wajib diisi');
+    need(!b.due_date || DATE_RE.test(b.due_date), 'Tanggal tidak valid');
+    need(!link || isHttps(link), 'Tautan harus diawali https://');
+    const files = cleanFiles(b.files);
+    const [a] = await sql`INSERT INTO assignments(class_id,title,instructions,due_date,files,link,by_id)
+      VALUES(${cid},${title},${str(b.instructions)},${b.due_date || null},${JSON.stringify(files)},${link},${u.id}) RETURNING id`;
+    return a;
+  },
+  'DELETE /assignments/:id': async (u, _b, p) => {
+    only(u, 'admin', 'guru');
+    const [a] = u.role === 'admin' ? await sql`SELECT * FROM assignments WHERE id=${p.id}` : await sql`SELECT * FROM assignments WHERE id=${p.id} AND by_id=${u.id}`;
+    need(a, 'Tugas tidak ditemukan');
+    const subs = await sql`SELECT files FROM submissions WHERE assignment_id=${a.id}`;
+    await sql`DELETE FROM assignments WHERE id=${a.id}`;
+    await delBlobs([...a.files, ...subs.flatMap(s => s.files)].map(f => f.url));
+    return { ok: true };
+  },
+  'GET /assignments/:id': async (u, _b, p) => {
+    const cls = await myClassIds(u);
+    const [a] = await sql`SELECT a.*, a.due_date::text AS due_date, c.name AS class_name, t.name AS author FROM assignments a
+      JOIN classes c ON c.id=a.class_id LEFT JOIN users t ON t.id=a.by_id WHERE a.id=${p.id} AND a.class_id = ANY(${cls})`;
+    need(a, 'Tugas tidak ditemukan');
+    if (u.role === 'siswa') {
+      const [s] = await sql`SELECT * FROM submissions WHERE assignment_id=${a.id} AND student_id=${u.id}`;
+      return { ...a, mine: s || null };
+    }
+    a.students = await sql`SELECT st.id AS student_id, st.name, s.id, s.note, s.files, s.submitted_at, s.feedback, s.stars, s.reviewed_at
+      FROM class_members m JOIN users st ON st.id=m.user_id LEFT JOIN submissions s ON s.assignment_id=${a.id} AND s.student_id=st.id
+      WHERE m.class_id=${a.class_id} ORDER BY (s.id IS NULL), st.name`;
+    return a;
+  },
+  'PUT /assignments/:id/submission': async (u, b, p) => {
+    only(u, 'siswa');
+    const cls = await myClassIds(u);
+    const [a] = await sql`SELECT id FROM assignments WHERE id=${p.id} AND class_id = ANY(${cls})`;
+    need(a, 'Tugas tidak ditemukan');
+    const files = cleanFiles(b.files), note = str(b.note);
+    need(files.length || note, 'Lampirkan foto/video atau tulis catatan');
+    const [old] = await sql`SELECT files FROM submissions WHERE assignment_id=${a.id} AND student_id=${u.id}`;
+    await sql`INSERT INTO submissions(assignment_id,student_id,note,files) VALUES(${a.id},${u.id},${note},${JSON.stringify(files)})
+      ON CONFLICT (assignment_id,student_id) DO UPDATE SET note=EXCLUDED.note, files=EXCLUDED.files, submitted_at=now()`;
+    if (old) await delBlobs(old.files.map(f => f.url).filter(x => !files.some(f => f.url === x)));
+    return { ok: true };
+  },
+  'PUT /submissions/:id/feedback': async (u, b, p) => {
+    only(u, 'admin', 'guru');
+    const [s] = await sql`SELECT s.id, s.student_id FROM submissions s WHERE s.id=${p.id}`;
+    need(s && (await canTeachStudent(u, s.student_id)), 'Kiriman tidak ditemukan');
+    const stars = Math.max(0, Math.min(3, Number(b.stars) || 0));
+    await sql`UPDATE submissions SET feedback=${str(b.feedback)}, stars=${stars}, reviewed_at=now() WHERE id=${s.id}`;
+    return { ok: true };
+  },
+
   // ---------- Galeri ----------
   'GET /photos': async u => {
     const cls = await myClassIds(u);
@@ -422,7 +570,7 @@ const routes = {
   }
 };
 
-const PUBLIC = new Set(['GET /login-options', 'POST /login', 'POST /login-pin']);
+const PUBLIC = new Set(['POST /blob-upload', 'GET /login-options', 'POST /login', 'POST /login-pin']);
 
 function match(method, path) {
   for (const key of Object.keys(routes)) {
@@ -447,7 +595,7 @@ module.exports = async (req, res) => {
     let body = req.body;
     if (typeof body === 'string') { try { body = JSON.parse(body); } catch { body = {}; } }
     const query = Object.fromEntries(new URL(req.url, 'http://x').searchParams);
-    const data = await routes[m.key](user, body || {}, m.params, query);
+    const data = await routes[m.key](user, body || {}, m.params, query, req);
     res.status(200).json(data);
   } catch (e) {
     const status = e.status || 500;

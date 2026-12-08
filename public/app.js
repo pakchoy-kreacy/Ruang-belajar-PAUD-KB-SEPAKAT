@@ -23,7 +23,13 @@ const P = {
   star: 'M12 3l2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1-4.4-4.3 6.1-.9z',
   photo: 'M3 6h18v14H3zM3 16l5-5 4 4 3-3 6 6M16 10a1.5 1.5 0 1 0 0-.1',
   left: 'M15 6l-6 6 6 6', right: 'M9 6l6 6-6 6',
-  print: 'M7 9V3h10v6M7 17H4V9h16v8h-3M7 14h10v7H7z'
+  print: 'M7 9V3h10v6M7 17H4V9h16v8h-3M7 14h10v7H7z',
+  book: 'M4 5a2 2 0 0 1 2-2h13v16H6a2 2 0 0 0-2 2zM4 21V5M8 7h7',
+  task: 'M9 4h6v3H9zM7 5H5v16h14V5h-2M8 12l2.5 2.5L16 9',
+  play: 'M8 5l11 7-11 7z',
+  file: 'M6 3h8l5 5v13H6zM14 3v5h5',
+  link: 'M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1',
+  up: 'M12 20V8M7 13l5-5 5 5M5 4h14'
 };
 const ic = n => `<svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="${P[n]}"/></svg>`;
 const SUN = `<svg class="sun" viewBox="0 0 100 100" aria-hidden="true"><circle cx="50" cy="50" r="22" fill="#FFC23D"/>
@@ -55,10 +61,10 @@ function setSession(d) { localStorage.setItem('token', d.token); localStorage.se
 function logout() { localStorage.removeItem('token'); localStorage.removeItem('user'); localStorage.removeItem('mustPin'); state.user = null; document.body.className = ''; boot(); }
 
 const NAV = {
-  admin: [['dashboard', 'home', 'Beranda'], ['attendance', 'check', 'Presensi'], ['progress', 'star', 'Perkembangan'], ['calendar', 'cal', 'Kalender'], ['gallery', 'photo', 'Galeri'], ['ann', 'mega', 'Pengumuman'],
+  admin: [['dashboard', 'home', 'Beranda'], ['materials', 'book', 'Materi'], ['tasks', 'task', 'Tugas'], ['attendance', 'check', 'Presensi'], ['progress', 'star', 'Perkembangan'], ['calendar', 'cal', 'Kalender'], ['gallery', 'photo', 'Galeri'], ['ann', 'mega', 'Pengumuman'],
     ['classes', 'group', 'Kelompok'], ['users', 'users', 'Pengguna'], ['years', 'cal', 'Tahun ajaran'], ['settings', 'gear', 'Pengaturan']],
-  guru: [['dashboard', 'home', 'Beranda'], ['attendance', 'check', 'Presensi'], ['progress', 'star', 'Perkembangan'], ['calendar', 'cal', 'Kalender'], ['gallery', 'photo', 'Galeri'], ['ann', 'mega', 'Pengumuman'], ['account', 'me', 'Akun saya']],
-  siswa: [['dashboard', 'home', 'Beranda'], ['myatt', 'check', 'Kehadiran'], ['report', 'star', 'Rapor'], ['calendar', 'cal', 'Kalender'], ['gallery', 'photo', 'Galeri'], ['account', 'me', 'Akun saya']]
+  guru: [['dashboard', 'home', 'Beranda'], ['materials', 'book', 'Materi'], ['tasks', 'task', 'Tugas'], ['attendance', 'check', 'Presensi'], ['progress', 'star', 'Perkembangan'], ['calendar', 'cal', 'Kalender'], ['gallery', 'photo', 'Galeri'], ['ann', 'mega', 'Pengumuman'], ['account', 'me', 'Akun saya']],
+  siswa: [['dashboard', 'home', 'Beranda'], ['tasks', 'task', 'Tugas'], ['materials', 'book', 'Materi'], ['myatt', 'check', 'Kehadiran'], ['report', 'star', 'Rapor'], ['calendar', 'cal', 'Kalender'], ['gallery', 'photo', 'Galeri'], ['account', 'me', 'Akun saya']]
 };
 const ROLE = { admin: 'Admin', guru: 'Guru', siswa: 'Orang tua' };
 
@@ -182,12 +188,13 @@ function shell() {
 
 async function go(p, preset) {
   if (preset) Object.assign(state, preset);
-  if (!VIEWS[p] || !NAV[state.user.role].some(n => n[0] === p)) p = 'dashboard';
+  const navKey = p === 'task' ? 'tasks' : p;
+  if (!VIEWS[p] || !NAV[state.user.role].some(n => n[0] === navKey)) p = 'dashboard';
   state.page = p;
   document.body.classList.remove('menu');
-  const item = NAV[state.user.role].find(n => n[0] === p);
+  const item = NAV[state.user.role].find(n => n[0] === (p === 'task' ? 'tasks' : p));
   $('#ptitle').textContent = item[2];
-  document.querySelectorAll('nav button').forEach(b => b.dataset.p === p ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current'));
+  document.querySelectorAll('nav button').forEach(b => b.dataset.p === item[0] ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current'));
   const m = $('#main');
   m.innerHTML = '<p class="muted">Memuat data…</p>';
   try { m.innerHTML = await VIEWS[p](); bind(); }
@@ -228,9 +235,11 @@ const VIEWS = {
         <p class="muted small">${c.members.length} anak</p>${c.members.length ? `<ul class="kids">${c.members.map(n => `<li>${esc(n)}</li>`).join('')}</ul>` : ''}</section>`).join('')}</div>`
         : `<div class="empty" style="margin-bottom:18px"><p>${d.year ? 'Anda belum ditugaskan ke kelompok mana pun. Hubungi admin.' : 'Admin belum menetapkan tahun ajaran.'}</p></div>`;
       const todo = (d.attendanceToday || []).filter(c => c.total > 0 && c.filled < c.total);
-      const todoCard = todo.length ? `<section class="card todo"><h2>Perlu dikerjakan</h2><ol>${todo.map(c =>
-        `<li><span>Presensi hari ini <b>${esc(c.name)}</b>: ${c.filled} dari ${c.total} anak terisi.</span><button class="sm primary" data-act="att:${c.id}">Isi presensi</button></li>`).join('')}</ol></section>` : '';
-      return hero + todoCard + tiles([['attendance', 'check', 'Presensi', 'Isi kehadiran anak', 'c1'], ['progress', 'star', 'Perkembangan', 'Catat capaian anak', 'c2'], ['gallery', 'photo', 'Galeri', 'Unggah foto kegiatan', 'c3'], ['calendar', 'cal', 'Kalender', 'Atur agenda', 'c4']]) + '<h2>Kelompok saya</h2>' + cls + `<div class="two">${upcoming}${ann}</div>`;
+      const rev = d.toReview || [];
+      const todoCard = todo.length || rev.length ? `<section class="card todo"><h2>Perlu dikerjakan</h2><ol>${todo.map(c =>
+        `<li><span>Presensi hari ini <b>${esc(c.name)}</b>: ${c.filled} dari ${c.total} anak terisi.</span><button class="sm primary" data-act="att:${c.id}">Isi presensi</button></li>`).join('')}
+        ${rev.map(a => `<li><span>${a.n} kiriman tugas <b>${esc(a.title)}</b> belum dinilai.</span><button class="sm primary" data-act="task:${a.id}">Nilai</button></li>`).join('')}</ol></section>` : '';
+      return hero + todoCard + tiles([['materials', 'book', 'Materi', 'Bahan ajar & video', 'c3'], ['tasks', 'task', 'Tugas', 'Beri & nilai tugas', 'c2'], ['attendance', 'check', 'Presensi', 'Isi kehadiran anak', 'c1'], ['progress', 'star', 'Perkembangan', 'Catat capaian anak', 'c4']]) + '<h2>Kelompok saya</h2>' + cls + `<div class="two">${upcoming}${ann}</div>`;
     }
     const st = d.todayStatus ? `<span class="st ${d.todayStatus}">${STATUS[d.todayStatus]} hari ini</span>` : '';
     const cls = d.classes.length ? d.classes.map(c => `<section class="card big-class"><div class="badge">${ic('bag')}</div>
@@ -238,7 +247,10 @@ const VIEWS = {
       : '<div class="empty" style="margin-bottom:18px"><p>Kamu belum masuk kelompok. Sekolah akan segera membaginya.</p></div>';
     const photos = d.photos.length ? `<section class="card"><div class="row between"><h2>Foto kegiatan terbaru</h2><button class="sm ghost" data-act="go:gallery">Semua foto</button></div>
       <div class="strip">${d.photos.map(p => `<img src="${esc(p.url)}" alt="${esc(p.caption || 'Foto kegiatan')}" loading="lazy">`).join('')}</div></section>` : '';
-    return hero + cls + tiles([['myatt', 'check', 'Kehadiran', 'Riwayat hadir', 'c1'], ['report', 'star', 'Rapor', 'Perkembangan anak', 'c2'], ['gallery', 'photo', 'Galeri', 'Foto kegiatan', 'c3'], ['calendar', 'cal', 'Kalender', 'Agenda sekolah', 'c4']]) + photos + `<div class="two">${upcoming}${ann}</div>`;
+    const tt = d.todoTasks || [];
+    const taskCard = tt.length ? `<section class="card todo"><h2>Tugas untuk dikerjakan</h2><ol>${tt.map(a =>
+      `<li><span><b>${esc(a.title)}</b>${a.due_date ? `<br><span class="muted small">Batas ${fmtDate(a.due_date)}</span>` : ''}</span><button class="sm primary" data-act="task:${a.id}">Kerjakan</button></li>`).join('')}</ol></section>` : '';
+    return hero + cls + taskCard + tiles([['tasks', 'task', 'Tugas', 'Kerjakan & kirim', 'c2'], ['materials', 'book', 'Materi', 'Bahan belajar', 'c3'], ['myatt', 'check', 'Kehadiran', 'Riwayat hadir', 'c1'], ['report', 'star', 'Rapor', 'Perkembangan anak', 'c4']]) + photos + `<div class="two">${upcoming}${ann}</div>`;
   },
 
   async users() {
@@ -284,6 +296,70 @@ const VIEWS = {
     const mine = a => state.user.role === 'admin' || a.author === state.user.name;
     return `<div class="toolbar"><h1>Pengumuman</h1><button class="primary" data-act="new-ann">${ic('plus')} Tulis pengumuman</button></div>
       <section class="card">${d.announcements.length ? d.announcements.map(a => annList([a], mine(a))).join('') : '<div class="empty"><p>Belum ada pengumuman. Yang ditulis di sini tampil di beranda guru, siswa, dan orang tua.</p></div>'}</section>`;
+  },
+
+  async materials() {
+    const [list, cls] = await Promise.all([api('/materials'), state.user.role === 'siswa' ? [] : api('/classes')]);
+    state.myClasses = cls;
+    const canEdit = m => state.user.role === 'admin' || (state.user.role === 'guru' && m.by_id === state.user.id);
+    const body = m => m.kind === 'video' ? videoBlock(m.url) : m.kind === 'link' ? linkBlock(m.url) : fileList([{ url: m.url, name: m.file_name, mime: m.mime }]);
+    return `<div class="toolbar"><h1>Materi belajar</h1>${state.user.role !== 'siswa' ? `<button class="primary" data-act="new-material">${ic('plus')} Tambah materi</button>` : ''}</div>
+      ${list.length ? `<div class="mlist">${list.map(m => `<article class="card mat"><div class="row between"><div><span class="tag k-${m.kind}">${{ file: 'File', video: 'Video', link: 'Tautan' }[m.kind]}</span>
+        <span class="muted small">${esc(m.class_name)} · ${fmtDate(m.created_at)}</span></div>
+        ${canEdit(m) ? `<button class="sm danger" data-act="del-material" data-id="${m.id}">Hapus</button>` : ''}</div>
+        <h3>${esc(m.title)}</h3>${m.description ? `<p>${esc(m.description)}</p>` : ''}${body(m)}</article>`).join('')}</div>`
+        : `<div class="empty"><p>${state.user.role === 'siswa' ? 'Belum ada materi dari guru.' : 'Belum ada materi. Unggah lembar kerja, lagu, atau tempel tautan video YouTube.'}</p></div>`}`;
+  },
+
+  async tasks() {
+    const [list, cls] = await Promise.all([api('/assignments'), state.user.role === 'siswa' ? [] : api('/classes')]);
+    state.myClasses = cls;
+    const due = a => a.due_date ? `Batas ${new Date(a.due_date + 'T00:00').toLocaleDateString('id-ID', { day: 'numeric', month: 'short' })}` : 'Tanpa batas';
+    const late = a => a.due_date && a.due_date < todayStr();
+    if (state.user.role === 'siswa') {
+      return `<h1>Tugas</h1>${list.length ? `<div class="tlist">${list.map(a => {
+        const st = a.reviewed ? `<span class="st hadir">Sudah dinilai ${'★'.repeat(a.stars)}</span>` : a.submitted_at ? '<span class="st izin">Terkirim</span>'
+          : late(a) ? '<span class="st alpa">Lewat batas</span>' : '<span class="st sakit">Belum dikirim</span>';
+        return `<button class="card task" data-act="task:${a.id}"><span><b>${esc(a.title)}</b><span class="muted small">${due(a)}</span></span>${st}</button>`;
+      }).join('')}</div>` : '<div class="empty"><p>Belum ada tugas. Hore!</p></div>'}`;
+    }
+    return `<div class="toolbar"><h1>Tugas</h1><button class="primary" data-act="new-task">${ic('plus')} Buat tugas</button></div>
+      ${list.length ? `<div class="tlist">${list.map(a => `<button class="card task" data-act="task:${a.id}"><span><b>${esc(a.title)}</b>
+        <span class="muted small">${esc(a.class_name)} · ${due(a)}</span></span>
+        <span class="tcount"><b>${a.submitted}/${a.total}</b> terkumpul${a.to_review ? `<span class="st sakit">${a.to_review} perlu dinilai</span>` : ''}</span></button>`).join('')}</div>`
+        : '<div class="empty"><p>Belum ada tugas. Buat tugas pertama, misalnya "Gambar keluargaku" atau "Rekam anak bernyanyi".</p></div>'}`;
+  },
+
+  async task() {
+    const a = await api('/assignments/' + state.taskId); state.task = a;
+    const head = `<button class="ghost sm" data-act="go:tasks">${ic('back')} Semua tugas</button>
+      <section class="card"><div class="row between"><span class="muted small">${esc(a.class_name)} · dari ${esc(a.author || 'guru')}</span>
+        ${a.due_date ? `<span class="tag ${a.due_date < todayStr() ? 'admin' : ''}">Batas ${fmtDate(a.due_date)}</span>` : ''}</div>
+        <h1 style="margin-top:.3em">${esc(a.title)}</h1>${a.instructions ? `<p class="pre">${esc(a.instructions)}</p>` : ''}
+        ${fileList(a.files)}${a.link ? linkBlock(a.link) : ''}
+        ${state.user.role !== 'siswa' && (state.user.role === 'admin' || a.by_id === state.user.id) ? `<button class="sm danger" style="margin-top:14px" data-act="del-task" data-id="${a.id}">Hapus tugas</button>` : ''}</section>`;
+    if (state.user.role === 'siswa') {
+      const m = a.mine;
+      const fb = m && m.reviewed_at ? `<section class="card fb"><h2>Dari guru</h2><p class="stars" aria-label="${m.stars} bintang">${'★'.repeat(m.stars)}${'☆'.repeat(3 - m.stars)}</p>${m.feedback ? `<p class="pre">${esc(m.feedback)}</p>` : ''}</section>` : '';
+      return head + fb + `<section class="card"><h2>${m ? 'Kiriman kamu' : 'Kirim tugas'}</h2>
+        ${m ? `<p class="muted small">Dikirim ${fmtDate(m.submitted_at)}</p>${fileList(m.files)}${m.note ? `<p class="pre">${esc(m.note)}</p>` : ''}<hr><h3>Kirim ulang</h3>` : ''}
+        <form id="subf"><label for="sf">Foto, video, atau rekaman suara</label>
+          <input id="sf" type="file" name="files" accept="${ACCEPT_KIRIM}" multiple>
+          <p class="muted small">Bisa langsung ambil dari kamera HP. Maks. 50 MB per file.</p>
+          <label for="sn">Catatan untuk guru (opsional)</label><textarea id="sn" name="note" rows="3" placeholder="Ceritakan sedikit tentang hasil karya anak">${esc(m?.note || '')}</textarea>
+          <p class="small" id="sprog" aria-live="polite"></p><p class="err" role="alert"></p>
+          <button class="primary">${ic('up')} ${m ? 'Kirim ulang' : 'Kirim tugas'}</button></form></section>`;
+    }
+    const done = a.students.filter(s => s.id).length;
+    return head + `<h2>Kiriman anak <span class="muted">(${done}/${a.students.length})</span></h2>` + (a.students.length ? a.students.map(s => s.id
+      ? `<section class="card sub"><div class="row between"><h3 style="margin:0">${esc(s.name)}</h3><span class="muted small">${fmtDate(s.submitted_at)}</span></div>
+        ${fileList(s.files)}${s.note ? `<p class="pre">${esc(s.note)}</p>` : ''}
+        <form class="fbf" data-id="${s.id}"><div class="row"><span class="small"><b>Bintang</b></span><div class="seg lv" role="radiogroup" aria-label="Bintang untuk ${esc(s.name)}">
+          ${[1, 2, 3].map(n => `<label><input type="radio" name="stars" value="${n}" ${s.stars === n ? 'checked' : ''}><span>${'★'.repeat(n)}</span></label>`).join('')}</div></div>
+          <label>Komentar untuk orang tua</label><textarea name="feedback" rows="2" placeholder="mis. Warnanya cerah sekali, hebat!">${esc(s.feedback || '')}</textarea>
+          <div class="row" style="margin-top:8px"><button class="sm primary">${s.reviewed_at ? 'Perbarui nilai' : 'Simpan nilai'}</button>${s.reviewed_at ? '<span class="st hadir">Sudah dinilai</span>' : ''}</div></form></section>`
+      : `<div class="card pending"><b>${esc(s.name)}</b><span class="muted small">Belum mengirim</span></div>`).join('')
+      : '<div class="empty"><p>Belum ada anak di kelompok ini.</p></div>');
   },
 
   async attendance() {
@@ -398,6 +474,51 @@ function resizeImage(file, max = 1600) {
   });
 }
 
+// ---------- File, video, unggah ----------
+const ytId = u => { const m = /(?:youtube\.com\/(?:watch\?v=|shorts\/|embed\/|live\/)|youtu\.be\/)([\w-]{11})/.exec(u || ''); return m ? m[1] : null; };
+const driveId = u => { const m = /drive\.google\.com\/(?:file\/d\/|open\?id=)([\w-]+)/.exec(u || ''); return m ? m[1] : null; };
+const embedUrl = u => ytId(u) ? `https://www.youtube-nocookie.com/embed/${ytId(u)}?rel=0` : driveId(u) ? `https://drive.google.com/file/d/${driveId(u)}/preview` : null;
+const kindOf = (mime, name = '') => /^image\//.test(mime) ? 'image' : /^video\//.test(mime) ? 'video' : /^audio\//.test(mime) ? 'audio'
+  : /pdf/.test(mime) || /\.pdf$/i.test(name) ? 'pdf' : 'doc';
+const fileLabel = f => ({ image: 'Foto', video: 'Video', audio: 'Rekaman suara', pdf: 'PDF', doc: 'Dokumen' })[kindOf(f.mime, f.name)];
+const fmtSize = n => !n ? '' : n > 1e6 ? (n / 1e6).toFixed(1) + ' MB' : Math.round(n / 1e3) + ' KB';
+// Tampilkan daftar file: foto/video/suara langsung diputar, dokumen sebagai tombol buka
+const fileList = files => !files?.length ? '' : `<div class="files">${files.map(f => {
+  const k = kindOf(f.mime, f.name);
+  if (k === 'image') return `<a class="fthumb" href="${esc(f.url)}" target="_blank" rel="noopener"><img src="${esc(f.url)}" alt="${esc(f.name)}" loading="lazy"></a>`;
+  if (k === 'video') return `<video class="fvideo" src="${esc(f.url)}" controls preload="metadata"></video>`;
+  if (k === 'audio') return `<audio src="${esc(f.url)}" controls preload="none"></audio>`;
+  return `<a class="fdoc" href="${esc(f.url)}" target="_blank" rel="noopener">${ic('file')}<span><b>${esc(f.name || 'Dokumen')}</b><span class="muted small">${fileLabel(f)} ${fmtSize(f.size)}</span></span></a>`;
+}).join('')}</div>`;
+const videoBlock = url => embedUrl(url)
+  ? `<div class="embed"><iframe src="${esc(embedUrl(url))}" title="Video" allow="accelerometer; encrypted-media; picture-in-picture; fullscreen" allowfullscreen loading="lazy"></iframe></div>`
+  : `<a class="fdoc" href="${esc(url)}" target="_blank" rel="noopener">${ic('play')}<span><b>Buka video</b><span class="muted small">${esc(url)}</span></span></a>`;
+const linkBlock = url => ytId(url) || driveId(url) ? videoBlock(url)
+  : `<a class="fdoc" href="${esc(url)}" target="_blank" rel="noopener">${ic('link')}<span><b>Buka tautan</b><span class="muted small">${esc(url.replace(/^https?:\/\//, '').slice(0, 60))}</span></span></a>`;
+
+let blobLib;
+async function uploadFiles(files, folder, onStatus) {
+  blobLib ||= await import('/vendor/blob-client.js');
+  const out = [];
+  for (const [i, f0] of [...files].entries()) {
+    let f = f0;
+    if (f.size > 50 * 1024 * 1024) throw new Error(`${f.name} terlalu besar (maks. 50 MB)`);
+    if (/^image\/(jpeg|png|webp|heic)$/.test(f.type) && f.size > 600 * 1024) {
+      try { const data = await resizeImage(f); f = new File([await (await fetch(data)).blob()], f.name.replace(/\.\w+$/, '') + '.jpg', { type: 'image/jpeg' }); } catch {}
+    }
+    const safe = f.name.toLowerCase().replace(/[^a-z0-9.]+/g, '-').slice(-60) || 'file';
+    const b = await blobLib.upload(`${folder}/${safe}`, f, {
+      access: 'public', handleUploadUrl: '/api/blob-upload', clientPayload: localStorage.getItem('token'), contentType: f.type || undefined,
+      multipart: f.size > 8 * 1024 * 1024,
+      onUploadProgress: e => onStatus?.(`Mengunggah ${i + 1} dari ${files.length}: ${Math.round(e.percentage)}%`)
+    });
+    out.push({ url: b.url, name: f0.name, mime: f.type, size: f.size });
+  }
+  return out;
+}
+const ACCEPT_MATERI = '.pdf,.doc,.docx,.ppt,.pptx,.xls,.xlsx,image/*,video/*,audio/*';
+const ACCEPT_KIRIM = 'image/*,video/*,audio/*,.pdf';
+
 const pinCard = () => `<section class="card"><h2>Ganti PIN</h2><p class="muted">PIN dipakai setiap kali masuk. Jangan beri tahu orang lain.</p>
   <form id="pinme" style="max-width:360px">
   <label for="o">PIN lama</label><input id="o" name="old" type="password" inputmode="numeric" pattern="\\d{4,8}" autocomplete="current-password" required>
@@ -413,6 +534,9 @@ function modal(title, fields, onSubmit, okText = 'Simpan') {
   document.body.appendChild(dlg); dlg.showModal();
   dlg.addEventListener('close', () => dlg.remove());
   dlg.querySelector('[data-x]').onclick = () => dlg.close();
+  const mk = dlg.querySelector('#mk');
+  if (mk) mk.onchange = () => { const k = mk.querySelector('input:checked').value; dlg.querySelector('#mk-file').hidden = k !== 'file'; dlg.querySelector('#mk-url').hidden = k === 'file';
+    dlg.querySelector('#m4').placeholder = k === 'video' ? 'https://youtu.be/...' : 'https://...'; };
   dlg.querySelector('form').onsubmit = async e => {
     e.preventDefault(); const b = e.target.querySelector('.primary'); b.disabled = true;
     try { await onSubmit(Object.fromEntries(new FormData(e.target))); dlg.close(); go(state.page); }
@@ -497,6 +621,56 @@ const ACTS = {
     const del = dlg.querySelector('[data-del]');
     if (del) del.onclick = async () => { if (!confirm('Hapus foto ini?')) return; await api('/photos/' + p.id, 'DELETE').catch(e => toast(e.message)); dlg.close(); go('gallery'); };
   },
+  'new-material': () => {
+    const cls = state.myClasses;
+    if (!cls.length) return toast('Belum ada kelompok di tahun ajaran aktif.');
+    return modal('Tambah materi', `<label for="m0">Kelompok</label><select id="m0" name="class_id">${opts(cls)}</select>
+      <label for="m1">Judul</label><input id="m1" name="title" placeholder="mis. Lagu Pelangi-pelangi" required>
+      <label for="m2">Keterangan (opsional)</label><textarea id="m2" name="description" rows="2" placeholder="mis. Putar bersama anak sebelum tidur"></textarea>
+      <label>Jenis</label><div class="seg lv" role="radiogroup" id="mk">
+        <label><input type="radio" name="kind" value="file" checked><span>${ic('file')} File</span></label>
+        <label><input type="radio" name="kind" value="video"><span>${ic('play')} Video YouTube</span></label>
+        <label><input type="radio" name="kind" value="link"><span>${ic('link')} Tautan lain</span></label></div>
+      <div id="mk-file"><label for="m3">File</label><input id="m3" type="file" name="file" accept="${ACCEPT_MATERI}">
+        <p class="muted small">PDF, Word, PowerPoint, Excel, gambar, video, atau audio. Maks. 50 MB.</p></div>
+      <div id="mk-url" hidden><label for="m4">Tautan</label><input id="m4" name="url" type="url" inputmode="url" placeholder="https://youtu.be/...">
+        <p class="muted small">Video YouTube dan Google Drive langsung bisa diputar di aplikasi.</p></div>
+      <p class="small" id="mprog" aria-live="polite"></p>`,
+      async b => {
+        const payload = { class_id: b.class_id, title: b.title, description: b.description, kind: b.kind };
+        if (b.kind === 'file') {
+          const f = $('dialog #m3').files;
+          if (!f.length) throw new Error('Pilih file dulu');
+          const [up] = await uploadFiles(f, 'materi', t => $('#mprog').textContent = t);
+          Object.assign(payload, { url: up.url, file_name: up.name, mime: up.mime });
+        } else {
+          payload.url = (b.url || '').trim();
+          if (!/^https:\/\//.test(payload.url)) throw new Error('Tautan harus diawali https://');
+        }
+        await api('/materials', 'POST', payload); toast('Materi ditambahkan');
+      }, 'Simpan');
+  },
+  'del-material': id => confirmBox('Hapus materi ini?', () => api('/materials/' + id, 'DELETE')),
+  'new-task': () => {
+    const cls = state.myClasses;
+    if (!cls.length) return toast('Belum ada kelompok di tahun ajaran aktif.');
+    return modal('Buat tugas', `<label for="t0">Kelompok</label><select id="t0" name="class_id">${opts(cls)}</select>
+      <label for="t1">Judul tugas</label><input id="t1" name="title" placeholder="mis. Gambar keluargaku" required>
+      <label for="t2">Petunjuk untuk orang tua</label><textarea id="t2" name="instructions" rows="4" placeholder="Jelaskan langkahnya. Contoh: Ajak anak menggambar anggota keluarga, lalu foto hasilnya."></textarea>
+      <label for="t3">Batas pengumpulan (opsional)</label><input id="t3" type="date" name="due_date" min="${todayStr()}">
+      <label for="t4">Lampiran (opsional)</label><input id="t4" type="file" name="att" accept="${ACCEPT_MATERI}" multiple>
+      <label for="t5">Tautan video (opsional)</label><input id="t5" name="link" type="url" inputmode="url" placeholder="https://youtu.be/...">
+      <p class="small" id="tprog" aria-live="polite"></p>`,
+      async b => {
+        const link = (b.link || '').trim();
+        if (link && !/^https:\/\//.test(link)) throw new Error('Tautan harus diawali https://');
+        const fl = $('dialog #t4').files;
+        const files = fl.length ? await uploadFiles(fl, 'tugas', t => $('#tprog').textContent = t) : [];
+        await api('/assignments', 'POST', { class_id: b.class_id, title: b.title, instructions: b.instructions, due_date: b.due_date, link, files });
+        toast('Tugas dibuat');
+      }, 'Buat tugas');
+  },
+  'del-task': id => modal('Yakin?', '<p>Hapus tugas ini beserta semua kiriman anak?</p>', async () => { await api('/assignments/' + id, 'DELETE'); state.page = 'tasks'; }, 'Ya, hapus'),
   'del-ann': id => confirmBox('Hapus pengumuman ini?', () => api('/announcements/' + id, 'DELETE'))
 };
 
@@ -504,6 +678,7 @@ function bind() {
   document.querySelectorAll('#main [data-act]').forEach(b => b.onclick = () => {
     const a = b.dataset.act;
     if (a.startsWith('go:')) return go(a.slice(3));
+    if (a.startsWith('task:')) return go('task', { taskId: Number(a.slice(5)) });
     if (a.startsWith('att:')) return go('attendance', { att: { class_id: Number(a.slice(4)) } });
     if (a.startsWith('month:')) {
       const [y, m] = state.month.split('-').map(Number), d = new Date(y, m - 1 + Number(a.slice(6)), 1);
@@ -522,6 +697,22 @@ function bind() {
       b.disabled = false;
     };
   };
+  const sf = $('#subf');
+  if (sf) sf.onsubmit = async e => {
+    e.preventDefault(); const b = sf.querySelector('.primary'), err = sf.querySelector('.err'); b.disabled = true; err.textContent = '';
+    try {
+      const fl = $('#sf').files, note = $('#sn').value.trim();
+      if (!fl.length && !note && !state.task.mine) throw new Error('Pilih foto/video atau tulis catatan dulu');
+      const files = fl.length ? await uploadFiles(fl, 'kiriman', t => $('#sprog').textContent = t) : (state.task.mine?.files || []);
+      await api(`/assignments/${state.task.id}/submission`, 'PUT', { note, files });
+      toast('Tugas terkirim. Terima kasih!'); go('task');
+    } catch (er) { err.textContent = er.message; b.disabled = false; $('#sprog').textContent = ''; }
+  };
+  document.querySelectorAll('.fbf').forEach(f => f.onsubmit = async e => {
+    e.preventDefault(); const b = f.querySelector('.primary'); b.disabled = true;
+    try { await api(`/submissions/${f.dataset.id}/feedback`, 'PUT', Object.fromEntries(new FormData(f))); toast('Nilai disimpan'); go('task'); }
+    catch (er) { toast(er.message); b.disabled = false; }
+  });
   form('#pinf', '/settings/pin', 'PIN admin disimpan');
   if ($('#attc')) {
     $('#attc').onchange = e => go('attendance', { att: { class_id: Number(e.target.value), date: state.att.date } });
