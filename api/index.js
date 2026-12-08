@@ -28,8 +28,32 @@ async function ensureSchema() {
     id SERIAL PRIMARY KEY, title TEXT NOT NULL, body TEXT NOT NULL DEFAULT '',
     author_id INT REFERENCES users(id) ON DELETE SET NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now())`;
+  await sql`CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL)`;
+  const [has] = await sql`SELECT 1 FROM settings WHERE key='admin_pin'`;
+  if (!has) {
+    await sql`INSERT INTO settings(key,value) VALUES
+      ('admin_pin',${await bcrypt.hash('12345', 10)}),
+      ('admin_pin_backup',${await bcrypt.hash('67890', 10)}),
+      ('pin_is_default','1'),('pin_fails','0'),('pin_lock_until','0')
+      ON CONFLICT (key) DO NOTHING`;
+  }
   ready = true;
 }
+
+async function getSetting(k) { const [r] = await sql`SELECT value FROM settings WHERE key=${k}`; return r ? r.value : null; }
+async function setSetting(k, v) {
+  await sql`INSERT INTO settings(key,value) VALUES(${k},${String(v)}) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value`;
+}
+async function adminUser() {
+  let [u] = await sql`SELECT id,username,name,role FROM users WHERE role='admin' AND active ORDER BY id LIMIT 1`;
+  if (!u) {
+    const hash = await bcrypt.hash(require('crypto').randomBytes(24).toString('hex'), 10);
+    [u] = await sql`INSERT INTO users(username,name,role,pass_hash) VALUES('admin','Admin Utama','admin',${hash})
+      ON CONFLICT (username) DO UPDATE SET role='admin', active=true RETURNING id,username,name,role`;
+  }
+  return u;
+}
+const PIN_RE = /^\d{4,8}$/;
 
 class HttpError extends Error { constructor(s, m) { super(m); this.status = s; } }
 const need = (c, m = 'Data tidak valid') => { if (!c) throw new HttpError(400, m); };
@@ -44,8 +68,8 @@ const token = u => jwt.sign({ id: u.id, role: u.role, name: u.name, username: u.
 
 async function createUser({ username, name, role, password }) {
   username = str(username).toLowerCase(); name = str(name);
-  need(username && name && ROLES.includes(role) && typeof password === 'string' && password.length >= 6,
-    'Username, nama, peran, dan sandi (min. 6 karakter) wajib diisi');
+  need(username && name && ROLES.includes(role) && typeof password === 'string' && password.length >= 4,
+    'Username, nama, peran, dan sandi (min. 4 karakter) wajib diisi');
   const hash = await bcrypt.hash(password, 10);
   try {
     const [u] = await sql`INSERT INTO users(username,name,role,pass_hash) VALUES(${username},${name},${role},${hash})
@@ -58,20 +82,52 @@ async function createUser({ username, name, role, password }) {
 }
 
 const routes = {
-  'GET /status': async () => {
-    const [{ n }] = await sql`SELECT count(*)::int AS n FROM users`;
-    return { needsSetup: n === 0 };
+  'POST /login': async (_u, b) => {
+    const roles = b.as === 'siswa' ? ['siswa'] : ['guru', 'admin'];
+    const [u] = await sql`SELECT * FROM users WHERE username=${str(b.username).toLowerCase()} AND active`;
+    if (!u || !roles.includes(u.role) || !(await bcrypt.compare(String(b.password || ''), u.pass_hash)))
+      throw new HttpError(401, 'Username atau sandi salah');
+    return { token: token(u), user: { id: u.id, username: u.username, name: u.name, role: u.role } };
   },
-  'POST /setup': async (_u, b) => {
-    const [{ n }] = await sql`SELECT count(*)::int AS n FROM users`;
-    if (n > 0) throw new HttpError(403, 'Setup sudah dilakukan');
-    const u = await createUser({ ...b, role: 'admin' });
+  'POST /login-pin': async (_u, b) => {
+    const now = Date.now(), lock = Number(await getSetting('pin_lock_until'));
+    if (lock > now) throw new HttpError(429, `Terlalu banyak percobaan. Coba lagi ${Math.ceil((lock - now) / 60000)} menit lagi.`);
+    const pin = String(b.pin || '');
+    const ok = PIN_RE.test(pin) && ((await bcrypt.compare(pin, await getSetting('admin_pin'))) ||
+      (await bcrypt.compare(pin, await getSetting('admin_pin_backup'))));
+    if (!ok) {
+      const fails = Number(await getSetting('pin_fails')) + 1;
+      if (fails >= 5) { await setSetting('pin_lock_until', now + 5 * 60000); await setSetting('pin_fails', 0); }
+      else await setSetting('pin_fails', fails);
+      throw new HttpError(401, fails >= 5 ? 'PIN salah 5 kali. Dikunci 5 menit.' : `PIN salah. Sisa ${5 - fails} percobaan.`);
+    }
+    await setSetting('pin_fails', 0);
+    const u = await adminUser();
     return { token: token(u), user: u };
   },
-  'POST /login': async (_u, b) => {
-    const [u] = await sql`SELECT * FROM users WHERE username=${str(b.username).toLowerCase()} AND active`;
-    if (!u || !(await bcrypt.compare(String(b.password || ''), u.pass_hash))) throw new HttpError(401, 'Username atau sandi salah');
-    return { token: token(u), user: { id: u.id, username: u.username, name: u.name, role: u.role } };
+
+  'PUT /settings/pin': async (u, b) => {
+    only(u, 'admin');
+    const pin = String(b.pin || ''), backup = String(b.backup || '');
+    need(PIN_RE.test(pin) && PIN_RE.test(backup), 'PIN harus 4-8 angka');
+    need(pin !== backup, 'PIN utama dan cadangan harus berbeda');
+    await setSetting('admin_pin', await bcrypt.hash(pin, 10));
+    await setSetting('admin_pin_backup', await bcrypt.hash(backup, 10));
+    await setSetting('pin_is_default', '0');
+    return { ok: true };
+  },
+  'PUT /me/password': async (u, b) => {
+    const [row] = await sql`SELECT pass_hash FROM users WHERE id=${u.id}`;
+    need(row && (await bcrypt.compare(String(b.old || ''), row.pass_hash)), 'Sandi lama salah');
+    need(typeof b.password === 'string' && b.password.length >= 4, 'Sandi baru min. 4 karakter');
+    await sql`UPDATE users SET pass_hash=${await bcrypt.hash(b.password, 10)} WHERE id=${u.id}`;
+    return { ok: true };
+  },
+  'PUT /users/:id/password': async (u, b, p) => {
+    only(u, 'admin');
+    need(typeof b.password === 'string' && b.password.length >= 4, 'Sandi min. 4 karakter');
+    await sql`UPDATE users SET pass_hash=${await bcrypt.hash(b.password, 10)} WHERE id=${p.id}`;
+    return { ok: true };
   },
 
   'GET /dashboard': async u => {
@@ -87,9 +143,10 @@ const routes = {
         (SELECT count(*)::int FROM users WHERE role='siswa' AND active AND id NOT IN (
            SELECT m.user_id FROM class_members m JOIN classes c ON c.id=m.class_id WHERE c.year_id=${year ? year.id : 0})) AS belum_dibagi`;
       out.stats = s;
+      out.pinDefault = (await getSetting('pin_is_default')) === '1';
     } else if (u.role === 'guru') {
       out.classes = await sql`SELECT c.id,c.name,
-        (SELECT count(*)::int FROM class_members m WHERE m.class_id=c.id) AS jumlah
+        COALESCE((SELECT json_agg(s.name ORDER BY s.name) FROM class_members m JOIN users s ON s.id=m.user_id WHERE m.class_id=c.id),'[]') AS members
         FROM classes c WHERE c.teacher_id=${u.id} AND c.year_id=${year ? year.id : 0} ORDER BY c.name`;
     } else {
       out.classes = await sql`SELECT c.id,c.name,t.name AS teacher FROM class_members m
@@ -165,7 +222,7 @@ const routes = {
   }
 };
 
-const PUBLIC = new Set(['GET /status', 'POST /setup', 'POST /login']);
+const PUBLIC = new Set(['POST /login', 'POST /login-pin']);
 
 function match(method, path) {
   for (const key of Object.keys(routes)) {
